@@ -1,0 +1,47 @@
+{
+  "id": "root",
+  "type": "column",
+  "titlebar": "none",
+  "traffic_lights": [14, 17],
+  "resizable": false,
+  "padding": 0,
+  "theme": "livewire",
+  "colors": { "accent": "#ff5c4d" },
+  "font": "IBM Plex Mono",
+  "terminal_opacity": 0.93,
+  "ui_font": "Rajdhani",
+  "preview": "layouts/livewire.svg",
+  "background": "#0b0406",
+  "children": [
+    {
+      "id": "head", "type": "block", "size": { "px": 46 }, "window_drag": true,
+      "content": { "mod": "livewire", "props": { "role": "head" } }
+    },
+    {
+      "id": "floor", "type": "row", "resizable": false,
+      "children": [
+        {
+          "id": "desk", "type": "column", "resizable": false,
+          "children": [
+            {
+              "id": "screen", "type": "row", "resizable": false,
+              "children": [
+                { "id": "rail", "type": "block", "size": { "px": 176 }, "content": { "mod": "livewire", "props": { "role": "rail" } } },
+                {
+                  "id": "main", "type": "block",
+                  "content": { "tab": "active", "pane": {
+                    "gap": 6, "radius": 0, "veil": 0.38, "lone": true,
+                    "border": { "width": 1, "color": "#ff5c4d" }, "focus": { "width": 1, "color": "#5ef6ff" },
+                    "header": { "content": { "mod": "livewire", "props": { "role": "pane" } }, "height": 30, "position": "top", "reveal": "always" }
+                  } }
+                }
+              ]
+            },
+            { "id": "wire", "type": "block", "size": { "px": 132 }, "content": { "mod": "livewire", "props": { "role": "wire" } } }
+          ]
+        },
+        { "id": "wall", "type": "block", "size": { "px": 432 }, "content": { "mod": "livewire", "props": { "role": "wall" } } }
+      ]
+    }
+  ]
+}

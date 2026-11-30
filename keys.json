@@ -1,0 +1,10 @@
+{
+  "layout:livewire": {
+    "ctrl-shift-1": "livewire.option-1",
+    "ctrl-shift-2": "livewire.option-2",
+    "ctrl-shift-3": "livewire.option-3",
+    "ctrl-shift-4": "livewire.option-4",
+    "cmd-shift-y": "livewire.yes",
+    "cmd-shift-n": "livewire.no"
+  }
+}
