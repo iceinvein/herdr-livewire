@@ -59,6 +59,8 @@ export function memberOf(row, extra) {
     subs: state?.subs ?? 0,
     overheat: state?.tests?.ok === false,
     summary: state?.summary ?? null,
+    // The name Claude Code gave the session (the one cross-session messages use), when the hook could read it.
+    sessionName: typeof state?.session === "string" && state.session !== "" ? state.session : null,
     facts: factsOf(state),
     profile: profileOf(meter?.config_dir),
     mem: meter?.context_used_pct ?? null,
@@ -574,6 +576,41 @@ const sessionTitle = (title) => (title ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}
 
 // What a pane's strip shows. member is the agent in the pane, or null for a pane without one, which has no gate to show.
 // home is the home folder, for the folder's ~; profiles are the layout's, as the head publishes them.
+// Rough widths of the strip's pieces in px, each with the 9 px gap after it, from the fonts and sizes pane.js draws them in.
+// They only need to be close: pane.js caps the session and folder at these widths and clips what still overflows.
+const SESSION_MAX = 220, FOLDER_MAX = 280;
+const pieceWidths = (head) => ({
+  fixed: (head.gate === null || head.gate === "" ? 10 : 53)
+    + Math.min(head.name.length * 9, 240) + 9
+    + (head.chip === null ? 0 : head.chip.length * 7 + 23)
+    + 17 // the dashed rule's least width
+    + (head.mem === null ? 0 : 113)
+    + 78 // split, zoom and close
+    + 8, // the strip's right edge
+  profile: head.profile === null ? 0 : (head.profile.length + 3) * 7 + 9,
+  session: head.session === null ? 0 : 42 + Math.min(head.session.length * 6.2, SESSION_MAX) + 9,
+  folder: head.folder === null ? 0 : 24 + Math.min(head.folder.kind === "worktree"
+    ? (head.folder.repo.length + head.folder.worktree.length) * 6.2 + 20
+    : head.folder.path.length * 6.2, FOLDER_MAX) + 9,
+  branch: head.branch === null ? 0 : head.branch.length * 5.6 + 9,
+});
+
+// Which optional pieces of a pane strip fit in width px. A piece that does not fit is left out whole rather than
+// squeezed, so nothing is drawn over its neighbour: the branch goes first, then the profile, the folder and the session.
+// Before the strip is measured (width null) everything is shown.
+export function stripFit(head, width) {
+  const shown = { profile: true, session: true, folder: true, branch: true };
+  if (width === null) return shown;
+  const w = pieceWidths(head);
+  let total = w.fixed + w.profile + w.session + w.folder + w.branch;
+  for (const piece of ["branch", "profile", "folder", "session"]) {
+    if (total <= width) break;
+    shown[piece] = false;
+    total -= w[piece];
+  }
+  return shown;
+}
+
 export function paneHead(member, pane, now, home, profiles) {
   const tone = pane.focused ? "focus" : "plain";
   // A mod pane has no branch field at all.
@@ -591,7 +628,7 @@ export function paneHead(member, pane, now, home, profiles) {
     tone: member.status === "blocked" ? "wait" : tone,
     branch,
     mem: member.mem,
-    session: title === "" || title.toLowerCase() === member.tabName.toLowerCase() ? null : title,
+    session: member.sessionName ?? (title === "" || title.toLowerCase() === member.tabName.toLowerCase() ? null : title),
     folder,
   };
 }

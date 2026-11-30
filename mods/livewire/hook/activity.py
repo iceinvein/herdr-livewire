@@ -46,6 +46,30 @@ SEARCH = {"Grep", "Glob", "LS", "LSP", "ToolSearch"}
 WEB = {"WebSearch", "WebFetch"}
 
 
+def session_name():
+    """The name Claude Code gave this session (the one cross-session messages use), or None.
+
+    Claude Code keeps one <config>/sessions/<pid>.json per running session with its sessionId and name;
+    it is read on every event so a /rename shows up on the next one."""
+    sid = ev.get("session_id")
+    if not sid:
+        return None
+    folder = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "sessions")
+    try:
+        files = [n for n in os.listdir(folder) if n.endswith(".json")]
+    except OSError:
+        return None  # a Claude Code without session files: the board falls back to the title
+    for n in files:
+        try:
+            with open(os.path.join(folder, n)) as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            continue  # another session's file, mid-write or gone: not this session's
+        if d.get("sessionId") == sid:
+            return d.get("name") or None
+    return None
+
+
 def short(text, n=160):
     text = " ".join(str(text).split())
     return text if len(text) <= n else text[: n - 1] + "…"
@@ -204,6 +228,11 @@ with open(os.path.join(DIR, ".lock"), "w") as lock:
         post("done", s["summary"])
 
     s["cwd"], s["t"] = cwd, now
+    session = session_name()
+    if session:
+        s["session"] = session
+    else:
+        s.pop("session", None)
     tmp = STATE + ".tmp"
     with open(tmp, "w") as f:
         json.dump(s, f)

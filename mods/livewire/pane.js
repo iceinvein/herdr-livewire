@@ -2,10 +2,10 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { panes, props, shared, run, home, window as appWindow } from "herdr";
-import { paneHead, paneMember } from "./scene.js";
-import { C, FONT, pips, slantPlate, glow, stop } from "./look.js";
+import { paneHead, paneMember, stripFit } from "./scene.js";
+import { C, FONT, pips, slantPlate, glow, stop, zoom } from "./look.js";
 
-const STRIP_H = 30, RULE_H = 1, PLATE_W = 44, PLATE_SLANT = 9, PIPS_W = 48;
+const STRIP_H = 30, RULE_H = 1, PLATE_W = 44, PLATE_SLANT = 9, PIPS_W = 48, SESSION_MAX = 220, FOLDER_MAX = 280;
 const DARK = "#0a0a0a";
 // plate and code are the gate plate's fill and text; chip and chipText the status chip's fill and text.
 const TONES = {
@@ -31,7 +31,8 @@ const value = (text, colour) => div().min_w_0().truncate().font_family(FONT.mono
 
 // The shrink weights decide what gives way: the leading folders first, then the repo, then the folder's own name.
 function folder(f, tone, text) {
-  const line = h_flex().min_w_0().flex_shrink(100).gap(4).items_center().child(label(9, 700).text_color(tone.dim).child("DIR"));
+  // Its own clipped box, so a long folder is cut inside it and never drawn over the pieces beside it.
+  const line = h_flex().flex_none().max_w(FOLDER_MAX).overflow_hidden().gap(4).items_center().child(label(9, 700).text_color(tone.dim).child("DIR"));
   if (f.kind === "worktree") {
     return line
       .child(value(f.repo, text).flex_shrink(10))
@@ -55,6 +56,8 @@ function memory(mem, tone, waiting) {
 
 export default class Pane {
   init(_props, cx) {
+    // The strip's width, for stripFit; null until the first layout reports it.
+    this.width = null;
     // The wait clock's: the chip counts seconds only while this pane's agent waits, and nothing else in the strip moves.
     cx.timer.every(1000, (cx) => {
       if (appWindow()?.visible === false) return;
@@ -92,23 +95,24 @@ export default class Pane {
     }
     row.child(glow(div().flex_none().max_w(240).truncate()
       .font_family(FONT.label).font_weight(700).text_size(15).text_color(tone.main).child(head.name.toUpperCase())));
-    if (head.profile !== null) {
+    const fit = stripFit(head, this.width);
+    if (head.profile !== null && fit.profile) {
       row.child(div().flex_none().whitespace_nowrap().font_family(FONT.label).font_weight(600).text_size(12).text_color(tone.dim).child("// " + head.profile));
     }
     if (head.chip !== null) {
       row.child(label(10.5, 700).px(6).h(16).flex().items_center().border_1().border_color(waiting ? DARK : tone.chipText)
         .when(tone.chip !== null, (e) => e.bg(tone.chip)).text_color(tone.chipText).child(head.chip));
     }
-    // When room is short the folder's detail gives way first, then the session; the rest of the strip stays whole.
+    // A piece that does not fit is left out whole (stripFit); one that does sits in its own clipped box.
     const text = waiting ? DARK : C.text;
-    if (head.session !== null) {
-      row.child(h_flex().min_w_0().flex_shrink(1).gap(4).items_center()
+    if (head.session !== null && fit.session) {
+      row.child(h_flex().flex_none().max_w(SESSION_MAX).overflow_hidden().gap(4).items_center()
         .child(label(9, 700).text_color(tone.dim).child("SESSION"))
         .child(value(head.session, text).flex_shrink(1)));
     }
-    if (head.folder !== null) row.child(folder(head.folder, tone, text));
+    if (head.folder !== null && fit.folder) row.child(folder(head.folder, tone, text));
     row.child(div().flex_1().min_w(8).h(0).border_t(1).border_dashed().border_color(tone.dim));
-    if (head.branch !== null) {
+    if (head.branch !== null && fit.branch) {
       row.child(div().flex_none().whitespace_nowrap().font_family(FONT.mono).font_weight(500).text_size(9).text_color(tone.dim).child(head.branch));
     }
     if (head.mem !== null) row.child(memory(head.mem, tone, waiting));
@@ -118,6 +122,12 @@ export default class Pane {
       .child(key("close-" + id, "close", tone.key, "pane.close", { pane: id }));
 
     return v_flex().id("pane-head-" + id).size_full().bg(C.bg)
+      .on_size_change((size, cx) => {
+        const width = size.width / zoom();
+        if (width === this.width) return;
+        this.width = width;
+        cx.notify();
+      })
       .on_mouse_down("left", stop)
       .on_click(() => run("pane.focus", { pane: id }))
       .child(row)
