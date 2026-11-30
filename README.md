@@ -21,6 +21,7 @@ The two hooks (an activity hook and a status line meter) go into your Claude Cod
 - **Wire:** every move the agents make, scrolling back through the last hundred.
 - **Modules:** a live trace, load and context use for each working agent.
 - **Pane strips:** the agent, its session, folder or worktree, branch and status on every pane.
+- **Markdown:** Cmd-click a `.md` path in a terminal and it opens rendered in a pane beside it, following the file as it changes.
 - **Look:** a cyberpunk palette with its own terminal theme and IBM Plex Mono.
 
 Yellow appears only where something wants you.

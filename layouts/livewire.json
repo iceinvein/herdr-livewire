@@ -11,6 +11,7 @@
   "terminal_opacity": 0.93,
   "ui_font": "Rajdhani",
   "preview": "layouts/livewire.svg",
+  "link_handlers": ["md-view"],
   "background": "#0b0406",
   "children": [
     {
