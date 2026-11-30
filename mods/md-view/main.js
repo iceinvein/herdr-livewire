@@ -2,9 +2,9 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, TextView } from "gpui-base";
 import { props as given, shared, readTextFile, watchFolder, theme, checking } from "herdr";
-import { shownFile } from "./scene.js";
+import { shownFile, lineRange } from "./scene.js";
 
-const isFile = (f) => typeof f === "object" && f !== null && typeof f.path === "string" && (f.machine === null || typeof f.machine === "string");
+const isFile = (f) => typeof f === "object" && f !== null && typeof f.path === "string" && (f.machine === null || typeof f.machine === "string") && (f.line === undefined || Number.isInteger(f.line));
 
 const folderOf = (path) => path.slice(0, path.lastIndexOf("/")) || "/";
 const nameOf = (path) => path.slice(path.lastIndexOf("/") + 1);
@@ -89,6 +89,7 @@ export default class MarkdownView {
     const head = h_flex().id("md-head").flex_none().h(30).px(12).gap(8).items_center()
       .bg(t.chrome).border_b_1().border_color(t.border).text_size(12)
       .child(div().flex_none().font_weight(600).text_color(t.foreground).child(nameOf(file.path)))
+      .when(file.line !== undefined, (e) => e.child(div().flex_none().text_color(t.accent).child("line " + file.line)))
       .child(div().flex_1().min_w_0().truncate().text_color(t.muted).child((file.machine === null ? "" : file.machine + ":") + folderOf(file.path)))
       .child(div().id("md-reload").flex_none().px(6).text_color(t.accent).hover((h) => h.text_color(t.foreground)).child("Reload")
         .on_click((_e, cx) => {
@@ -99,7 +100,12 @@ export default class MarkdownView {
     let body;
     if (this.problem !== null) body = div().p(16).text_color(t.blocked).child(this.problem);
     else if (this.text === null) body = div().p(16).text_color(t.muted).child("Loading…");
-    else body = TextView.markdown("md-text", this.text).selectable(true);
+    else {
+      body = TextView.markdown("md-text", this.text).selectable(true);
+      // The view cannot scroll to a line, so the clicked one is marked where it sits.
+      const at = file.line === undefined ? null : lineRange(this.text, file.line);
+      if (at !== null) body = body.highlight_range(at.start, at.end, t.selection);
+    }
 
     return v_flex().id("md-view").size_full().bg(t.background).text_color(t.foreground)
       .child(head)

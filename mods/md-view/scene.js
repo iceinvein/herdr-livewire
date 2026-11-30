@@ -7,13 +7,28 @@ const SUFFIX = /(?::\d+(?:[:-]\d+)?|#L\d+(?:-L?\d+)?)$/;
 // Herdr resolves local paths itself; for a remote terminal it leaves path null and only the raw text is known.
 export function fileOf(link, source) {
   if (link.kind !== "file") return null;
-  if (source.machine === null) return link.path === null ? null : { path: link.path, machine: null };
+  const at = typeof link.line === "number" ? { line: link.line } : {};
+  if (source.machine === null) return link.path === null ? null : { path: link.path, machine: null, ...at };
   const raw = link.raw.replace(SUFFIX, "");
   // The remote home folder is not known here, and a URI is not a path.
   if (raw.startsWith("~") || /^[a-z]+:/i.test(raw)) return null;
-  if (raw.startsWith("/")) return { path: raw, machine: source.machine };
+  if (raw.startsWith("/")) return { path: raw, machine: source.machine, ...at };
   if (source.cwd === null) return null;
-  return { path: source.cwd.replace(/\/$/, "") + "/" + raw.replace(/^\.\//, ""), machine: source.machine };
+  return { path: source.cwd.replace(/\/$/, "") + "/" + raw.replace(/^\.\//, ""), machine: source.machine, ...at };
+}
+
+// Where a 1-based line sits in the text, as offsets for highlight_range, or null past the end.
+export function lineRange(text, line) {
+  let start = 0;
+  for (let n = 1; n < line; n++) {
+    const next = text.indexOf("\n", start);
+    if (next === -1) return null;
+    start = next + 1;
+  }
+  let end = text.indexOf("\n", start);
+  if (end === -1) end = text.length;
+  if (end > start && text[end - 1] === "\r") end--;
+  return { start, end };
 }
 
 export function viewerIn(panes, tab) {
