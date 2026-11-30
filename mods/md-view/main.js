@@ -1,10 +1,10 @@
 // A Markdown file rendered in a pane, following the latest .md clicked in its tab and reloading when a local file changes.
 import { div } from "gpui-kit";
-import { h_flex, v_flex, TextView } from "gpui-base";
+import { h_flex, v_flex, TextView, ScrollHandle } from "gpui-base";
 import { props as given, shared, readTextFile, watchFolder, theme, checking } from "herdr";
-import { shownFile, lineRange } from "./scene.js";
+import { shownFile, lineRange, blocksAround } from "./scene.js";
 
-const isFile = (f) => typeof f === "object" && f !== null && typeof f.path === "string" && (f.machine === null || typeof f.machine === "string") && (f.line === undefined || Number.isInteger(f.line));
+const isFile = (f) => typeof f === "object" && f !== null && typeof f.path === "string" && (f.machine === null || typeof f.machine === "string") && (f.line === undefined || Number.isInteger(f.line)) && (f.at === undefined || typeof f.at === "number");
 
 const folderOf = (path) => path.slice(0, path.lastIndexOf("/")) || "/";
 const nameOf = (path) => path.slice(path.lastIndexOf("/") + 1);
@@ -24,6 +24,8 @@ export default class MarkdownView {
     this.text = null;
     this.problem = null;
     this.watch = null;
+    this.scroll = ScrollHandle.new();
+    this.scrolledTo = null;
   }
 
   // Each open (a new file, or Reload) gets its own token, so a load or watch loop from an earlier open stops instead of piling up.
@@ -97,18 +99,34 @@ export default class MarkdownView {
           cx.notify();
         }));
 
-    let body;
-    if (this.problem !== null) body = div().p(16).text_color(t.blocked).child(this.problem);
-    else if (this.text === null) body = div().p(16).text_color(t.muted).child("Loading…");
-    else {
-      body = TextView.markdown("md-text", this.text).selectable(true);
-      // The view cannot scroll to a line, so the clicked one is marked where it sits.
-      const at = file.line === undefined ? null : lineRange(this.text, file.line);
-      if (at !== null) body = body.highlight_range(at.start, at.end, t.selection);
-    }
+    let parts;
+    if (this.problem !== null) parts = [div().p(16).text_color(t.blocked).child(this.problem)];
+    else if (this.text === null) parts = [div().p(16).text_color(t.muted).child("Loading…")];
+    else parts = this.parts(file, t);
 
     return v_flex().id("md-view").size_full().bg(t.background).text_color(t.foreground)
       .child(head)
-      .child(div().id("md-scroll").flex_1().min_h_0().overflow_y_scroll().px(20).py(14).child(body));
+      .child(v_flex().id("md-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(this.scroll).px(20).py(14).children(parts));
+  }
+
+  // A clicked line's block is its own child of the scroll area, because scroll_to_item is the only way to bring a place into view.
+  parts(file, t) {
+    const whole = () => [TextView.markdown("md-text", this.text).selectable(true)];
+    if (file.line === undefined) return whole();
+    const split = blocksAround(this.text, file.line);
+    const at = lineRange(this.text, file.line);
+    if (split === null || at === null) return whole();
+    const parts = [];
+    if (split.before !== "") parts.push(TextView.markdown("md-before", split.before).selectable(true));
+    const index = parts.length;
+    parts.push(TextView.markdown("md-block", split.block).selectable(true).highlight_range(at.start - split.start, at.end - split.start, t.selection));
+    if (split.after !== "") parts.push(TextView.markdown("md-after", split.after).selectable(true));
+    // Once per click: scrolling on every render would pull the view back each time the reader scrolls away.
+    const target = this.key + ":" + file.line + ":" + (file.at ?? "");
+    if (this.scrolledTo !== target) {
+      this.scrolledTo = target;
+      this.scroll.scroll_to_item(index);
+    }
+    return parts;
   }
 }

@@ -31,6 +31,32 @@ export function lineRange(text, line) {
   return { start, end };
 }
 
+// The text split at the blank lines around a 1-based line, so the block holding it can be its own scroll child.
+// A blank line inside a code fence is part of the fence, so a split never cuts one in half. Null past the end.
+export function blocksAround(text, line) {
+  const lines = text.split("\n");
+  const at = line - 1;
+  if (at < 0 || at >= lines.length) return null;
+  const fenced = [];
+  let open = false;
+  for (const l of lines) {
+    const fence = /^\s*(```|~~~)/.test(l);
+    fenced.push(open || fence);
+    if (fence) open = !open;
+  }
+  const gap = (i) => lines[i].trim() === "" && !fenced[i];
+  let first = at, last = at;
+  while (first > 0 && !gap(first - 1)) first--;
+  while (last < lines.length - 1 && !gap(last + 1)) last++;
+  const before = lines.slice(0, first).join("\n");
+  return {
+    before,
+    block: lines.slice(first, last + 1).join("\n"),
+    after: lines.slice(last + 1).join("\n"),
+    start: first === 0 ? 0 : before.length + 1,
+  };
+}
+
 export function viewerIn(panes, tab) {
   return panes.find((p) => p.mod === "md-view" && p.tab === tab)?.pane ?? null;
 }
