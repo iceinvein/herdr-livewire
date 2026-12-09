@@ -57,6 +57,33 @@ export function blocksAround(text, line) {
   };
 }
 
+// The editor highlights with the grammars it ships, named by their file extension. It has none for Swift, Kotlin, TOML or Zig,
+// and TypeScript and SCSS read well enough with the grammar of the language they extend.
+const LANGUAGES = {
+  md: "markdown", markdown: "markdown",
+  js: "js", mjs: "js", cjs: "js", jsx: "js", ts: "js", tsx: "js", mts: "js", cts: "js",
+  py: "py", go: "go", rs: "rs", java: "java", rb: "rb",
+  sh: "sh", bash: "sh", zsh: "sh",
+  json: "json", yaml: "yaml", yml: "yaml",
+  css: "css", scss: "css", html: "html", htm: "html", sql: "sql",
+  c: "c", h: "c", cpp: "cpp", hpp: "cpp", cc: "cpp", cxx: "cpp", hxx: "cpp", hh: "cpp",
+  lua: "lua", php: "php",
+};
+
+// The language a file is shown in: "markdown", an editor grammar, or null when the viewer cannot show it.
+export function languageOf(path) {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  if (dot === -1) return null;
+  const ext = name.slice(dot + 1).toLowerCase();
+  return Object.hasOwn(LANGUAGES, ext) ? LANGUAGES[ext] : null;
+}
+
+// A selection made on the old text, moved inside a new text of the given length.
+export function clampRange(range, length) {
+  return { start: Math.min(range.start, length), end: Math.min(range.end, length) };
+}
+
 export function viewerIn(panes, tab) {
   return panes.find((p) => p.mod === "md-view" && p.tab === tab)?.pane ?? null;
 }

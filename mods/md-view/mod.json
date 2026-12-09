@@ -1,1 +1,1 @@
-{ "place": "none", "title": "Markdown", "link_handlers": [{ "kind": "file", "pattern": "(?i)\\.(md|markdown)(:\\d+([:-]\\d+)?|#L\\d+(-L?\\d+)?)?$" }] }
+{ "place": "none", "title": "Viewer", "link_handlers": [{ "kind": "file", "pattern": "(?i)\\.(md|markdown|js|mjs|cjs|jsx|ts|tsx|mts|cts|py|go|rs|java|rb|sh|bash|zsh|json|yaml|yml|css|scss|html|htm|sql|c|h|cpp|hpp|cc|cxx|hxx|hh|lua|php)(:\\d+([:-]\\d+)?|#L\\d+(-L?\\d+)?)?$" }] }
