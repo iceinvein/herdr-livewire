@@ -16,12 +16,13 @@ The two hooks (an activity hook and a status line meter) go into your Claude Cod
 
 ## What you get
 
-- **Rail:** every space as a group of slots, one per agent, with remote machines in their own sections. It scrolls and folds for many spaces, and a waiting agent is never lost off-screen.
+- **Rail:** every space as a card with its branch, last commit and tests, a line per active agent saying what it is doing, and a log of finished turns under them, with remote machines in their own sections. It scrolls and folds for many spaces, and a waiting agent is never lost off-screen.
 - **Calls:** the agent waiting on you comes up on the right with its question and keyed answers (`ctrl-shift-1` to `4`, `cmd-shift-y` and `cmd-shift-n`), after a short hold so a stray key cannot answer a prompt you have not read.
 - **Wire:** every move the agents make, scrolling back through the last hundred.
 - **Modules:** a live trace, load and context use for each working agent.
+- **Ledger:** today's commits, and how long you kept the agents waiting and on what.
 - **Pane strips:** the agent, its session, folder or worktree, branch and status on every pane.
-- **Markdown:** Cmd-click a `.md` path in a terminal and it opens rendered in a pane beside it, following the file as it changes.
+- **Markdown and code:** Cmd-click a `.md` path in a terminal and it opens rendered in a pane beside it, following the file as it changes; a code file opens there too, at the line you clicked.
 - **Look:** a cyberpunk palette with its own terminal theme and IBM Plex Mono.
 
 Yellow appears only where something wants you.
