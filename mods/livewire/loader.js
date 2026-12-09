@@ -2,19 +2,28 @@
 import { agents, machines, terminals, spaces, focused, exec, home, readTextFile } from "herdr";
 import { machineOf, termOf, recordStatus, remember, parseStateDump, buildHerd, gateOf, readMenu, keyedOptions, recordOf } from "./herd.js";
 import { readLocalStates, readRemoteDump, readScreen, readRecord } from "./load.js";
-import { memberOf, meterTexts, figuresOf, eventsOf, keepEvents, callOrder, frontOf, callOf, queuedOf, trackWaits, waitsToday, directRow } from "./scene.js";
+import { memberOf, meterTexts, feedOfDump, feedEntries, deliveredOf, commitsOf, waitsOf, figuresOf, eventsOf, keepEvents, callOrder, frontOf, callOf, queuedOf, trackWaits, waitsToday, directRow } from "./scene.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 const EVENTS_KEPT = 100;
+// As many finished turns as the rail's log has lines.
+const DELIVERED_KEPT = 6;
+// More commit lines than a tall wall has room for.
+const COMMITS_KEPT = 12;
 // herdr-core is asked about the waiting agents no more often than this, however often the state folder changes.
 const READ_EVERY = 3000;
 
 const meterDir = () => home() + "/.local/state/herdr-meter";
 
-// Prints each meter file as "M<tab>term<tab>json", in the framing herd-core's state dump uses.
+const feedFile = () => home() + "/.local/state/colony/feed.jsonl";
+
+// Prints each meter file as "M<tab>term<tab>json", in the framing herd-core's state dump uses, then each line of the
+// hook's feed as "F<tab>json". One command for both, so a machine costs one remote call a load.
 const READ_METERS = [
-  'd="$HOME/.local/state/herdr-meter"; [ -d "$d" ] && cd "$d" || exit 0',
-  'for f in *.json; do [ -f "$f" ] || continue; printf "M\\t%s\\t" "$(basename "$f" .json)"; tr -d "\\n" < "$f"; echo; done',
+  'd="$HOME/.local/state/herdr-meter"',
+  'if [ -d "$d" ]; then cd "$d" && for f in *.json; do [ -f "$f" ] || continue; printf "M\\t%s\\t" "$(basename "$f" .json)"; tr -d "\\n" < "$f"; echo; done; fi',
+  'feed="$HOME/.local/state/colony/feed.jsonl"',
+  '[ -f "$feed" ] && awk \'{ print "F\\t" $0 }\' "$feed"',
   'exit 0',
 ].join("\n");
 
@@ -45,16 +54,17 @@ export async function readMeters(terms) {
   return meters;
 }
 
-// Keyed by address, as the machine's agents are. A machine that cannot be read gives no meters rather than failing the load.
-export async function readRemoteMeters(machine) {
+// The meters keyed by address, as the machine's agents are, and the machine's feed entries.
+// A machine that cannot be read gives neither rather than failing the load.
+export async function readRemote(machine) {
   const out = await exec("sh", ["-c", READ_METERS], { on: machine, timeout: 5000 }).catch((e) => {
     console.error("livewire: could not read the meters on " + machine, e);
     return null;
   });
-  if (out === null) return {};
+  if (out === null) return { meters: {}, feed: [] };
   if (out.code !== 0) {
     console.error("livewire: reading the meters on " + machine + " exited " + out.code + ": " + out.stderr);
-    return {};
+    return { meters: {}, feed: [] };
   }
   const meters = {};
   for (const [term, text] of Object.entries(meterTexts(out.stdout))) {
@@ -62,7 +72,13 @@ export async function readRemoteMeters(machine) {
     const meter = meterOf(text, address);
     if (meter !== null) meters[address] = meter;
   }
-  return meters;
+  return { meters, feed: feedEntries(feedOfDump(out.stdout), machine) };
+}
+
+// No feed file yet is a computer whose hook has posted nothing.
+async function readLocalFeed() {
+  const text = await readTextFile(feedFile());
+  return text === null ? [] : feedEntries(text, null);
 }
 
 // A state file here that cannot be read fails the load, so the head keeps the board it last published.
@@ -106,12 +122,12 @@ export async function loadBoard(kept, now, first, input) {
   const focus = focused();
 
   const away = awayOf(live, known);
-  const [states, ...remoteMeters] = await Promise.all([readStates(live, away), ...away.map((m) => readRemoteMeters(m.name))]);
+  const [states, localFeed, ...remote] = await Promise.all([readStates(live, away), readLocalFeed(), ...away.map((m) => readRemote(m.name))]);
   const history = recordStatus(kept.history, live, now, DAY);
   const remembered = remember(kept.remembered, live, known);
   const rows = buildHerd({ agents: live, machines: known, states, tails: {}, history, remembered, now });
   // Local addresses are bare terminal ids, so one map keyed by address holds every machine's meters.
-  const meters = Object.assign(await readMeters(rows.filter((row) => row.machine === null && !row.offline).map((row) => termOf(row.address))), ...remoteMeters);
+  const meters = Object.assign(await readMeters(rows.filter((row) => row.machine === null && !row.offline).map((row) => termOf(row.address))), ...remote.map((r) => r.meters));
 
   // buildHerd sorts by urgency; the board places agents itself and wants Herdr's order.
   const rowAt = new Map(rows.map((row) => [row.address, row]));
@@ -214,16 +230,22 @@ export async function loadBoard(kept, now, first, input) {
     throw new Error("livewire: the shared livewire-gateway is " + JSON.stringify(gateway) + ", not a label with rows or NO READING");
   }
   const gatewayRows = gateway === null || gateway.rows === "NO READING" ? [] : gateway.rows;
+  const feed = [...localFeed, ...remote.flatMap((r) => r.feed)];
+  const commits = commitsOf(feed, crew, COMMITS_KEPT, now);
 
   return {
     value: {
       minute: Math.floor(now / 60000),
-      spaces: allSpaces.map((space) => ({ id: space.id, name: space.name, machine: space.machine })),
+      spaces: allSpaces.map((space) => ({ id: space.id, name: space.name, machine: space.machine, branch: space.branch })),
       machines: known.filter((m) => m.name !== null).map((m) => ({ name: m.name, state: m.layout ?? null })),
       crew,
       events,
       figures: figuresOf(crew),
+      delivered: deliveredOf(feed, crew, DELIVERED_KEPT),
+      commits: commits.lines,
+      commitsToday: commits.today,
       waits: waitsToday(waits.done, now),
+      waitLedger: waitsOf(feed, crew, now),
       front: frontCall,
       queue,
       ram: [directRow(meters, now), ...gatewayRows],

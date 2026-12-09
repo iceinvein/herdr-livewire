@@ -61,6 +61,8 @@ export function memberOf(row, extra) {
     summary: state?.summary ?? null,
     // The name Claude Code gave the session (the one cross-session messages use), when the hook could read it.
     sessionName: typeof state?.session === "string" && state.session !== "" ? state.session : null,
+    commitAt: typeof state?.commitAt === "number" ? state.commitAt : null,
+    tests: state?.tests ?? null,
     facts: factsOf(state),
     profile: profileOf(meter?.config_dir),
     mem: meter?.context_used_pct ?? null,
@@ -241,27 +243,29 @@ export function callHeight(call) {
 // A remote space's id carries its machine's prefix, so ids alone keep a local and a remote space of one name apart.
 export function railGroups(spaces, crew) {
   const groups = new Map();
+  // A space Herdr no longer lists has no branch to show.
+  const newGroup = (id, machine, name, branch) => ({
+    key: id, machine, space: id, name, branch, slots: [], waiting: 0, oldest: null, commitAt: null, tests: null,
+  });
   const section = (machine, members) => {
     for (const space of spaces) {
       if (space.machine === machine && members.some((member) => member.space === space.id)) {
-        groups.set(space.id, { key: space.id, machine, space: space.id, name: space.name, slots: [], waiting: 0, oldest: null });
+        groups.set(space.id, newGroup(space.id, machine, space.name, space.branch));
       }
     }
     for (const member of members) {
-      if (!groups.has(member.space)) {
-        groups.set(member.space, { key: member.space, machine, space: member.space, name: member.spaceName, slots: [], waiting: 0, oldest: null });
-      }
+      if (!groups.has(member.space)) groups.set(member.space, newGroup(member.space, machine, member.spaceName, null));
       const group = groups.get(member.space);
       group.slots.push({ address: member.address, gate: member.gate, status: member.status, shown: member.shown, offline: member.offline });
-    if (member.status !== "blocked") continue;
-    group.waiting += 1;
+      if (member.commitAt != null && (group.commitAt === null || member.commitAt > group.commitAt)) group.commitAt = member.commitAt;
+      if (member.tests != null && (group.tests === null || member.tests.at > group.tests.at)) group.tests = member.tests;
+      if (member.status !== "blocked") continue;
+      group.waiting += 1;
       if (member.waitSince !== null && (group.oldest === null || member.waitSince < group.oldest)) group.oldest = member.waitSince;
     }
     // A space with no agent is still drawn, since its name is the only way to edit it from this layout.
     for (const space of spaces) {
-      if (space.machine === machine && !groups.has(space.id)) {
-        groups.set(space.id, { key: space.id, machine, space: space.id, name: space.name, slots: [], waiting: 0, oldest: null });
-      }
+      if (space.machine === machine && !groups.has(space.id)) groups.set(space.id, newGroup(space.id, machine, space.name, space.branch));
     }
   };
   section(null, crew.filter((member) => member.machine === null));
@@ -290,10 +294,11 @@ export function dropSide(spaces, fromId, overId) {
 
 // The rail's sizes, which it draws with and the fit counts with.
 export const RAIL_TOP = 14;
-export const RAIL_ROW = 4;
-export const RAIL_SLOT = 34, RAIL_SLOT_GAP = 4;
-export const RAIL_HEAD = { full: 24, compact: 14 };
-export const RAIL_GAP = { full: 13, compact: 8 };
+// A space's card: room above its head, the head, the gap over each line under it, a dormant chip line, room below.
+export const RAIL_CARD = { top: 6, head: 16, gap: 5, chips: 16, bottom: 7 };
+// The line of a working, waiting or delivered agent: name and chip over what it is doing, or the name and chip alone.
+export const RAIL_AGENT = { full: 26, compact: 14 };
+export const RAIL_GAP = { full: 8, compact: 6 };
 // Over each other machine's section.
 export const RAIL_MACHINE_HEAD = 26;
 // A space with no agent is its name alone, and the row its section's quiet spaces fold into is as high.
@@ -301,12 +306,56 @@ export const RAIL_EMPTY_ROW = 16;
 // The line that starts a new space, at the end of this computer's section.
 export const RAIL_NEW_SPACE = 16;
 
-// The plus slot is drawn only in the full form, and only for a space of this computer.
+// An agent that is offline shows as dormant: what it last did is not what it is doing.
+export const activeSlot = (slot) => !slot.offline && (slot.status === "working" || slot.status === "blocked" || slot.status === "done");
+
+// The plus that starts an agent sits in the chip line, only in the full form and only for a space of this computer.
 export function groupHeight(group, form) {
   if (group.slots.length === 0) return RAIL_EMPTY_ROW;
-  const squares = group.slots.length + (form === "full" && group.machine === null ? 1 : 0);
-  const rows = Math.ceil(squares / RAIL_ROW);
-  return RAIL_HEAD[form] + rows * RAIL_SLOT + (rows - 1) * RAIL_SLOT_GAP;
+  const active = group.slots.filter(activeSlot).length;
+  const chips = active < group.slots.length || (form === "full" && group.machine === null);
+  return RAIL_CARD.top + RAIL_CARD.head + active * (RAIL_CARD.gap + RAIL_AGENT[form]) + (chips ? RAIL_CARD.gap + RAIL_CARD.chips : 0) + RAIL_CARD.bottom;
+}
+
+// The line under an active agent's name. Herdr's message for a waiting or delivered agent is already what it asks or its summary.
+export function rosterLine(member) {
+  if (member.status === "working") return { verb: member.act === null ? null : verbOf(member.act), text: member.target ?? "" };
+  return { verb: null, text: member.message ?? "" };
+}
+
+// The hook appends one JSON object per line. A line cut short mid-write costs only itself.
+export function feedEntries(text, machine) {
+  const entries = [];
+  for (const line of text.split("\n")) {
+    if (line.trim() === "") continue;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch (e) {
+      console.error("livewire: a feed line is not JSON: " + line, e);
+      continue;
+    }
+    entries.push({
+      at: entry.at, address: machine === null ? entry.term : machine + "/" + entry.term, kind: entry.kind, text: entry.text,
+      // Only a commit has a sha and only a wait a why, and lines written before the hook posted them have neither.
+      sha: entry.sha ?? null, why: entry.why ?? null,
+    });
+  }
+  return entries;
+}
+
+// The feed lines in a dump that prints them as "F<tab>json".
+export function feedOfDump(dump) {
+  return dump.split("\n").filter((line) => line.startsWith("F\t")).map((line) => line.slice(2)).join("\n");
+}
+
+// Every finished turn with a summary, newest first. An agent that has since gone has no gate to show.
+export function deliveredOf(entries, crew, limit) {
+  return entries
+    .filter((entry) => entry.kind === "done" && typeof entry.text === "string" && entry.text !== "")
+    .sort((a, b) => b.at - a.at)
+    .slice(0, limit)
+    .map((entry) => ({ at: entry.at, address: entry.address, gate: crew.find((m) => m.address === entry.address)?.gate ?? null, text: entry.text }));
 }
 
 // Folds are keyed "quiet:<section>" and "machine:<name>", true for folded: quiet spaces start folded, machines open.
@@ -378,11 +427,14 @@ export function waitingOutside(rows, form, top, bottom) {
 }
 
 // The wall's sizes, which it draws with and the fit counts with.
-export const WALL_PAD = 12, WALL_GAP = 8, TITLE_H = 22, MODULE_H = 118, ROW_H = 32, DORMANT_H = 28;
+export const WALL_PAD = 12, WALL_GAP = 8, TITLE_H = 22, MODULE_H = 118, ROW_H = 32;
+// The ledger under the agents: a commit line, the waits' figures, an agent's bar, and ASKED MOST with its chips.
+export const COMMIT_H = 20, FIGURES_H = 40, BAR_H = 18, ASKED_H = 36;
 
+// The gap kept under the title's room is the one over the ledger.
 export function fitWall(height, taken, working) {
   const moduleRow = MODULE_H + WALL_GAP, row = ROW_H + WALL_GAP;
-  const room = height - 2 * WALL_PAD - taken - TITLE_H - DORMANT_H - WALL_GAP;
+  const room = height - 2 * WALL_PAD - taken - TITLE_H - WALL_GAP;
   for (let moduleRows = Math.ceil(working / 2); moduleRows >= 0; moduleRows -= 1) {
     const modules = Math.min(working, moduleRows * 2);
     const rows = working - modules;
@@ -390,6 +442,23 @@ export function fitWall(height, taken, working) {
   }
   const rows = Math.max(0, Math.floor(room / row));
   return { modules: 0, rows, hidden: working - rows };
+}
+
+export function roomUnder(height, taken, modules, rows) {
+  return height - 2 * WALL_PAD - taken - TITLE_H - Math.ceil(modules / 2) * (MODULE_H + WALL_GAP) - rows * (ROW_H + WALL_GAP) - WALL_GAP;
+}
+
+// What of the ledger fits in room px. The commits' and the waits' titles always come as a pair, and the parts
+// that say least go first: the commit lines, then ASKED MOST, then the agents' bars, then the figures.
+export function fitLedger(room, commits, agents) {
+  const fit = { titles: true, commits, summary: agents > 0, bars: agents, asked: agents > 0 };
+  const height = () => 2 * TITLE_H + WALL_GAP + fit.commits * COMMIT_H + (fit.summary ? FIGURES_H : 0) + fit.bars * BAR_H + (fit.asked ? ASKED_H : 0);
+  while (fit.commits > 0 && height() > room) fit.commits -= 1;
+  if (height() > room) fit.asked = false;
+  while (fit.bars > 0 && height() > room) fit.bars -= 1;
+  if (height() > room) fit.summary = false;
+  if (height() > room) return { titles: false, commits: 0, summary: false, bars: 0, asked: false };
+  return fit;
 }
 
 const within = (events, now, span) => events.filter((event) => event.at <= now && now - event.at < span);
@@ -420,6 +489,78 @@ function dayStart(now) {
   const day = new Date(now);
   day.setHours(0, 0, 0, 0);
   return day.getTime();
+}
+
+// The commits git reported, newest first, and how many of them were made today.
+export function commitsOf(entries, crew, limit, now) {
+  const commits = entries.filter((entry) => entry.kind === "commit" && entry.sha !== null).sort((a, b) => b.at - a.at);
+  const today = dayStart(now);
+  const lines = commits.slice(0, limit).map((entry) => {
+    const member = crew.find((m) => m.address === entry.address);
+    return {
+      at: entry.at, address: entry.address, gate: member?.gate ?? null, space: member === undefined ? null : member.spaceName.toUpperCase(),
+      text: entry.text, sha: entry.sha,
+    };
+  });
+  return { lines, today: commits.filter((entry) => entry.at >= today).length };
+}
+
+const REASONS = { question: "QUESTIONS", plan: "PLAN REVIEW", other: "OTHER" };
+
+function reasonOf(why) {
+  if (why.startsWith("permission:")) return "ALLOW " + why.slice("permission:".length).toUpperCase();
+  return REASONS[why] ?? null;
+}
+
+// Today's waits as the hook posted them: each from a waiting line that says why to the resumed line after it.
+// A wait still open has no length yet and is not counted.
+export function waitsOf(entries, crew, now) {
+  const today = dayStart(now);
+  const spans = [];
+  const open = new Map();
+  for (const entry of [...entries].sort((a, b) => a.at - b.at)) {
+    if (entry.kind === "waiting" && entry.why !== null && !open.has(entry.address)) {
+      const reason = reasonOf(entry.why);
+      if (reason === null) {
+        console.error("livewire: a wait of " + entry.address + " gives an unknown reason: " + entry.why);
+        continue;
+      }
+      open.set(entry.address, { start: entry.at, reason });
+    } else if (entry.kind === "resumed" && open.has(entry.address)) {
+      const { start, reason } = open.get(entry.address);
+      open.delete(entry.address);
+      if (entry.at >= today) spans.push({ address: entry.address, ms: entry.at - start, reason });
+    }
+  }
+  const agents = new Map();
+  const reasons = new Map();
+  for (const span of spans) {
+    const agent = agents.get(span.address) ?? {
+      address: span.address, gate: crew.find((m) => m.address === span.address)?.gate ?? null, ms: 0, count: 0,
+    };
+    agents.set(span.address, { ...agent, ms: agent.ms + span.ms, count: agent.count + 1 });
+    reasons.set(span.reason, (reasons.get(span.reason) ?? 0) + 1);
+  }
+  const totalMs = spans.reduce((sum, span) => sum + span.ms, 0);
+  const byTime = [...agents.values()].sort((a, b) => b.ms - a.ms);
+  return {
+    count: spans.length,
+    totalMs,
+    meanMs: spans.length === 0 ? null : Math.round(totalMs / spans.length),
+    longest: byTime[0]?.gate ?? null,
+    agents: byTime,
+    reasons: [...reasons].map(([label, count]) => ({ label, count })).sort((a, b) => b.count - a.count),
+  };
+}
+
+export const waitsTitle = (count) => plural(count, "WAIT", "WAITS");
+
+export function waitLength(ms) {
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 60) return seconds + "S";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return minutes + "M " + (seconds % 60) + "S";
+  return Math.floor(minutes / 60) + "H " + (minutes % 60) + "M";
 }
 
 const isWaiting = (record) =>
@@ -536,7 +677,7 @@ function minutesSeconds(ms) {
   return String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");
 }
 
-function chipOf(member, now) {
+export function chipOf(member, now) {
   if (member.status === "working") return "LINK ACTIVE";
   if (member.status === "done") return "DELIVERED";
   if (member.status !== "blocked") return "DORMANT";
@@ -637,3 +778,23 @@ export function paneHead(member, pane, now, home, profiles) {
 export function rowNote(member) {
   return typeof member.message === "string" && member.message !== "" ? member.message : null;
 }
+
+// The header tab's sizes, which head.js draws with and the fold counts with. The letter widths are the label and
+// mono fonts' widest capitals at their sizes, so a count errs towards folding a little early, never clipping.
+export const TAB = { edge: 16, gap: 8, letter: 8, nameMax: 170, gatePad: 10, gateLetter: 7, after: 6, add: 28 };
+
+const tabWidth = (tab) => TAB.edge + TAB.gatePad + tab.gate.length * TAB.gateLetter + TAB.gap + Math.min(TAB.nameMax, tab.name.length * TAB.letter);
+
+// True when the tabs with their names do not fit the strip, so every tab but the shown one draws as its gate alone.
+// A strip not yet measured draws the names, and its first measure decides.
+export function tabsFold(tabs, room) {
+  if (room === null) return false;
+  const needed = tabs.reduce((sum, tab) => sum + tabWidth(tab) + TAB.after, 0) + TAB.add;
+  return needed > room;
+}
+
+// A load reads other machines through herdr-core, and a read caught in a dropped line can stay unanswered for good,
+// past its own timeout. Every later load waits on the one running, so past this the board gives up on it.
+export const LOAD_STUCK_MS = 30000;
+
+export const loadOverdue = (since, now) => now - since >= LOAD_STUCK_MS;

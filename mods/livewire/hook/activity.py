@@ -10,7 +10,7 @@ removes the agent's file. Livewire reads that folder.
 
 Outside a Herdr terminal (no HC_TERMINAL_ID in the environment) it reads nothing and writes nothing.
 """
-import fcntl, json, os, re, sys, time
+import datetime, fcntl, json, os, re, shlex, subprocess, sys, time
 
 term = os.environ.get("HC_TERMINAL_ID")
 if not term:
@@ -20,8 +20,9 @@ ev = json.load(sys.stdin)
 DIR = os.path.expanduser("~/.local/state/colony")
 STATE = os.path.join(DIR, term + ".json")
 FEED = os.path.join(DIR, "feed.jsonl")
-# The feed is trimmed back to FEED_KEEP once it passes FEED_MAX, so most writes only append.
-FEED_MAX, FEED_KEEP = 300, 200
+# Once the feed passes FEED_MAX lines it loses those from before today, so most writes only append
+# and the board can still count the whole of today.
+FEED_MAX = 300
 
 name = ev.get("hook_event_name", "")
 tool = ev.get("tool_name") or ""
@@ -39,6 +40,8 @@ TEST = re.compile(AT + r"((bun|npm|pnpm|yarn|npx|bunx)\s+(run\s+)?test|vitest|je
 COMMIT = re.compile(AT + r"git\s+(-C\s+\S+\s+)?commit\b", re.M)
 PUSH = re.compile(AT + r"git\s+(-C\s+\S+\s+)?push\b", re.M)
 is_test, is_commit, is_push = bool(TEST.search(bare)), bool(COMMIT.search(bare)), bool(PUSH.search(bare))
+# git's line for each commit it made: "[<branch> <sha>] <subject>", with " (root-commit)" after the branch for a first commit.
+MADE = re.compile(r"^\[.+? ([0-9a-f]{4,40})\] ([^\r\n]+)", re.M)
 
 EDIT = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 READ = {"Read", "NotebookRead"}
@@ -107,6 +110,57 @@ def what(t):
     return None
 
 
+def quiet_commit_dir(command):
+    """The folder of the last git commit in a command run with -q or --quiet, which prints no line to read; else None.
+
+    It is the commit's -C folder, else where the cd commands before it went, else the session's folder."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    here, found, start = cwd, None, True
+    try:
+        tokens = list(lexer)
+    except ValueError as e:
+        # A heredoc body can hold an odd quote that the shell never parsed as one.
+        sys.stderr.write(f"livewire: cannot read where the commit ran in {command!r}: {e}\n")
+        return None
+    for i, tok in enumerate(tokens):
+        if tok in ("&&", "||", ";", "|", "(", ")", "&"):
+            start = True
+            continue
+        if not start:
+            continue
+        start = False
+        if tok == "cd" and i + 1 < len(tokens):
+            here = os.path.join(here, os.path.expanduser(tokens[i + 1]))
+        if tok != "git":
+            continue
+        folder, j = here, i + 1
+        while j < len(tokens) and tokens[j].startswith("-"):
+            if tokens[j] == "-C" and j + 1 < len(tokens):
+                folder = os.path.join(here, os.path.expanduser(tokens[j + 1]))
+            j += 2 if tokens[j] in ("-C", "-c") else 1
+        if j >= len(tokens) or tokens[j] != "commit":
+            continue
+        rest = []
+        for t in tokens[j + 1 :]:
+            if t in ("&&", "||", ";", "|", ")", "&"):
+                break
+            rest.append(t)
+        if any(t == "--quiet" or re.match(r"^-[a-zA-Z]*q", t) for t in rest):
+            found = folder
+    return found
+
+
+def last_commit(folder):
+    """(sha, subject) of the commit git just made in folder, or None with the reason on stderr."""
+    out = subprocess.run(["git", "-C", folder, "log", "-1", "--format=%h%x09%s"], capture_output=True, text=True)
+    if out.returncode != 0:
+        sys.stderr.write(f"livewire: cannot read the commit just made in {folder}: {out.stderr.strip()}\n")
+        return None
+    sha, _, subject = out.stdout.strip().partition("\t")
+    return sha, subject
+
+
 def last_assistant_text(path):
     """The last assistant text in a transcript, for Claude Code versions whose Stop has no message."""
     try:
@@ -130,25 +184,38 @@ def last_assistant_text(path):
     return ""
 
 
-def post(kind, text=""):
+def post(kind, text="", **extra):
     with open(FEED, "a") as f:
-        f.write(json.dumps({"at": now, "term": term, "kind": kind, "text": text}) + "\n")
+        f.write(json.dumps({"at": now, "term": term, "kind": kind, "text": text, **extra}) + "\n")
     with open(FEED) as f:
         lines = f.readlines()
     if len(lines) > FEED_MAX:
+        kept = [line for line in lines if posted_at(line) >= day_start()]
+        if len(kept) == len(lines):
+            return
         tmp = FEED + ".tmp"
         with open(tmp, "w") as f:
-            f.writelines(lines[-FEED_KEEP:])
+            f.writelines(kept)
         os.replace(tmp, FEED)
+
+
+def day_start():
+    """Local midnight in ms, as the board's dayStart takes it."""
+    today = datetime.datetime.fromtimestamp(now / 1000).replace(hour=0, minute=0, second=0, microsecond=0)
+    return int(today.timestamp() * 1000)
+
+
+def posted_at(line):
+    # A line cut short mid-write has no time; the board skips it, so it goes with the old ones.
+    try:
+        return json.loads(line)["at"]
+    except (ValueError, KeyError, TypeError):
+        return -1
 
 
 os.makedirs(DIR, exist_ok=True)
 with open(os.path.join(DIR, ".lock"), "w") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
-    if name == "SessionEnd":
-        if os.path.exists(STATE):
-            os.remove(STATE)
-        sys.exit(0)
     try:
         with open(STATE) as f:
             s = json.load(f)
@@ -161,39 +228,57 @@ with open(os.path.join(DIR, ".lock"), "w") as lock:
         if s.get("act") != a or s.get("target") != target:
             s["act"], s["target"], s["actAt"] = a, target, now
 
-    def wait(kind, text):
+    def wait(kind, text, why):
         s["waiting"] = {"kind": kind, "text": text, "at": now}
-        post("waiting", text)
+        post("waiting", text, why=why)
 
-    if name == "SubagentStart":
+    # The board measures each wait from its "waiting" line to this one.
+    def resume():
+        if s["waiting"]:
+            post("resumed")
+        s["waiting"] = None
+
+    if name == "SessionEnd":
+        # A wait left open here would be closed by the next session's first resume, hours later.
+        resume()
+        if os.path.exists(STATE):
+            os.remove(STATE)
+        sys.exit(0)
+    elif name == "SubagentStart":
         s["subs"] += 1
     elif name == "SubagentStop":
         s["subs"] = max(0, s["subs"] - 1)
     elif name == "PermissionRequest":
         # A subagent's request blocks its parent too, so it is the parent's wait.
         target = command or rel(args.get("file_path")) or short(args.get("url") or args.get("query") or "", 80)
-        wait("permission", f"Allow {tool}: {short(target, 120)}?" if target else f"Allow {tool}?")
+        wait("permission", f"Allow {tool}: {short(target, 120)}?" if target else f"Allow {tool}?", "permission:" + tool)
     elif name == "Notification":
         # idle_prompt is Claude's reminder after a finished turn: the turn's "done" already said it.
         if not s["waiting"] and ev.get("notification_type") != "idle_prompt":
-            wait("other", short(ev.get("message") or "Waiting for you", 200))
+            wait("other", short(ev.get("message") or "Waiting for you", 200), "other")
     elif from_subagent:
-        pass  # a subagent's own tool calls: its parent's note stays on what the parent is doing
+        # A subagent's own tool calls leave the parent's note on what the parent is doing, but its
+        # permission request was the parent's wait, so its next call ends that wait.
+        if name in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
+            resume()
     elif name == "UserPromptSubmit":
-        s.update(prompt=first_line(ev.get("prompt")), promptAt=now, edits=0, commands=0, failures=0, files=[], waiting=None)
+        resume()
+        s.update(prompt=first_line(ev.get("prompt")), promptAt=now, edits=0, commands=0, failures=0, files=[])
         act("thinking")
     elif name == "PreToolUse":
-        s["waiting"] = None
+        # A question or plan replaces any wait before it rather than ending it.
         if tool == "AskUserQuestion":
             questions = args.get("questions") or [{}]
-            wait("question", short(questions[0].get("question") or "A question for you", 200))
+            wait("question", short(questions[0].get("question") or "A question for you", 200), "question")
         elif tool == "ExitPlanMode":
-            wait("plan", "Plan ready for review")
+            wait("plan", "Plan ready for review", "plan")
+        else:
+            resume()
         scene = what(tool)
         if scene:
             act(*scene)
     elif name == "PostToolUse":
-        s["waiting"] = None
+        resume()
         if tool in EDIT:
             s["edits"] += 1
             path = rel(args.get("file_path") or args.get("notebook_path"))
@@ -205,12 +290,19 @@ with open(os.path.join(DIR, ".lock"), "w") as lock:
             s["tests"] = {"ok": True, "at": now}
         if is_commit:
             s["commitAt"] = now
-            post("commit", short(command, 120))
+            # Without git's line the command committed nothing, whatever it asked for.
+            made = MADE.findall((ev.get("tool_response") or {}).get("stdout") or "")
+            folder = None if made else quiet_commit_dir(command)
+            made_quietly = None if folder is None else last_commit(folder)
+            if made_quietly is not None:
+                made = [made_quietly]
+            for sha, subject in made:
+                post("commit", short(subject, 120), sha=sha)
         if is_push:
             s["pushAt"] = now
             post("push", short(command, 120))
     elif name == "PostToolUseFailure":
-        s["waiting"] = None
+        resume()
         s["failures"] += 1
         if is_test:
             s["tests"] = {"ok": False, "at": now}
@@ -219,11 +311,13 @@ with open(os.path.join(DIR, ".lock"), "w") as lock:
         act("compacting")
     elif name == "SessionStart":
         if ev.get("source") != "compact":
-            s.update(subs=0, waiting=None)
+            resume()
+            s["subs"] = 0
             act("done")
     elif name == "Stop":
         text = ev.get("last_assistant_message") or last_assistant_text(ev.get("transcript_path") or "")
-        s.update(subs=0, waiting=None, summary=first_line(text), summaryAt=now)
+        resume()
+        s.update(subs=0, summary=first_line(text), summaryAt=now)
         act("done")
         post("done", s["summary"])
 

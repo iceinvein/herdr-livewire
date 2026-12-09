@@ -1,13 +1,13 @@
-// The wall right of the terminal: the call in front, the agents that finished, the working ones as modules, and the resting ones on one line.
+// The wall right of the terminal: the call in front, the agents that finished, the working ones as modules, and today's commits and waits.
 // This role also listens for the key commands and is the only sender of an answer.
 import { div, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { shared, setShared, run, checking, terminals, nextCommand, window as appWindow } from "herdr";
-import { readMenu, keyedOptions, sameMenu, recordOf } from "./herd.js";
+import { readMenu, keyedOptions, sameMenu, recordOf, clock } from "./herd.js";
 import { sendOption } from "./load.js";
 import {
-  fitWall, cyberware, callHeight, levelOf, pushSample, loadOf, sigil, holdKey, pressable, digitFor, HOLD_MS,
-  WALL_PAD as PAD, WALL_GAP as GAP, TITLE_H, MODULE_H, ROW_H, DORMANT_H,
+  waitsTitle, fitWall, cyberware, callHeight, levelOf, pushSample, loadOf, sigil, holdKey, pressable, digitFor, HOLD_MS,
+  WALL_PAD as PAD, WALL_GAP as GAP, TITLE_H, MODULE_H, ROW_H, COMMIT_H, FIGURES_H, BAR_H, ASKED_H, roomUnder, fitLedger, waitLength,
   CALL_BAR_H, ARM_H, CALL_BODY_H, COMMAND_H, ASK_H, OPTION_H, REST_H, FOOTER_GAP, FOOTER_H,
   rowNote, profileLook,
 } from "./scene.js";
@@ -39,10 +39,11 @@ const CELL = 16, CELL_GAP = 2, SMALL_CELL = 4;
 const RING = { period: HOLD_MS, easing: "ease-out" };
 const NOTES = { changed: "the prompt changed", failed: "could not send" };
 
-// JetBrains Mono is 0.6 em wide, so a chip's width is known without measuring it.
-const CHIP_SIZE = 10.5, CHIP_CHAR = CHIP_SIZE * 0.6, CHIP_MAX = 130, CHIP_GAP = 10;
-const DORMANT_LABEL_W = 62, PLUS_W = 30;
-const CHIPS_W = INNER - DORMANT_LABEL_W - GAP;
+const HOVER = "#ff5c4d1a";
+// The ledger's columns: the gate plate, an agent's bar, the time it waited, and how many waits.
+const GATE_W = 26, BAR_TRACK = 260, BAR_TIME_W = 56, BAR_COUNT_W = 30;
+// JetBrains Mono is 0.6 em wide, so an ASKED MOST chip's width is known without measuring it.
+const ASKED_SIZE = 9.5, ASKED_CHAR = ASKED_SIZE * 0.6, ASKED_PAD = 6, ASKED_INNER_GAP = 5, ASKED_GAP = 6, ASKED_MORE_W = 30;
 
 function go(member) {
   run("space.select", { id: member.space });
@@ -226,33 +227,88 @@ function button(id, text, onClick) {
     .child(text);
 }
 
-const chipText = (member) => member.gate + " " + member.tabName;
-const chipWidth = (member) => Math.min(CHIP_MAX, Math.ceil(chipText(member).length * CHIP_CHAR));
+const sectionTitle = (text, right) => h_flex().h(TITLE_H).flex_none().gap(8).items_center()
+  .child(glow(label(15, 600).text_color(C.coral).child(text)))
+  .child(div().flex_1().h(1).bg(C.coral).opacity(0.6))
+  .child(mono(10).flex_none().text_color(C.dim).child(right));
 
-// Room for the "+n" is kept back only while some agent is still to be placed.
-function chipsThatFit(idle) {
+// A ledger line shows its agent in the terminal, unless that agent has left the herd.
+function ledgerLine(id, member, h) {
+  const line = h_flex().id(id).h(h).flex_none().gap(8).items_center();
+  return member === undefined ? line : opens(line.cursor_pointer().hover((e) => e.bg(HOVER)), member);
+}
+
+const gateSlot = (gate) => div().w(GATE_W).flex_none().when(gate !== null, (e) => e.child(plate(gate, C.cyan)));
+
+function commitLine(commit, member) {
+  return ledgerLine("commit-" + commit.address + "-" + commit.sha, member, COMMIT_H).px(2).border_b_1().border_color(C.line)
+    .child(mono(10).flex_none().text_color(C.dim).child(clock(commit.at)))
+    .child(gateSlot(commit.gate))
+    .when(commit.space !== null, (e) => e.child(label(12, 700).max_w(100).truncate().text_color(C.coral).child(commit.space)))
+    .child(mono(10.5).flex_1().min_w_0().truncate().text_color(C.text).child(commit.text))
+    .child(mono(10).flex_none().text_color(C.dim).child(commit.sha));
+}
+
+function figure(value, caption) {
+  return v_flex().flex_none()
+    .child(label(20, 700).h(22).line_height("22px").text_color(C.yellow).child(value))
+    .child(label(9.5, 700).text_color(C.dim).child(caption));
+}
+
+function barLine(agent, member, most) {
+  return ledgerLine("waiter-" + agent.address, member, BAR_H).px(2)
+    .child(gateSlot(agent.gate))
+    .child(div().w(BAR_TRACK).h(8).flex_none().bg("#f3e6001f")
+      .child(div().h_full().w(Math.max(1, Math.round(BAR_TRACK * agent.ms / most))).bg(C.yellow).opacity(0.75)))
+    .child(label(12, 700).w(BAR_TIME_W).text_color(C.yellow).child(waitLength(agent.ms)))
+    .child(mono(10).w(BAR_COUNT_W).flex_none().text_right().text_color(C.dim).child("×" + agent.count));
+}
+
+const askedWidth = (reason) => (reason.label.length + String(reason.count).length) * ASKED_CHAR + ASKED_INNER_GAP + 2 * ASKED_PAD + 2;
+
+// One line of chips: room for the "+n" is kept back only while some reason is still to be placed.
+function reasonsThatFit(reasons) {
   const fit = [];
   let used = 0;
-  for (let i = 0; i < idle.length; i++) {
-    const width = chipWidth(idle[i]);
-    const room = CHIPS_W - (i < idle.length - 1 ? PLUS_W : 0);
+  for (let i = 0; i < reasons.length; i++) {
+    const width = askedWidth(reasons[i]);
+    const room = INNER - (i < reasons.length - 1 ? ASKED_MORE_W : 0);
     if (used + width > room) break;
-    fit.push(idle[i]);
-    used += width + CHIP_GAP;
+    fit.push(reasons[i]);
+    used += width + ASKED_GAP;
   }
   return fit;
 }
 
-function dormant(value) {
-  const idle = value.crew.filter((m) => m.status === "idle" && !m.offline);
-  const fit = chipsThatFit(idle);
-  const chip = () => mono(CHIP_SIZE).flex_none().font_weight(500).text_color(C.dim);
-  return h_flex().absolute().left(PAD).right(PAD).bottom(PAD).h(DORMANT_H).gap(GAP).items_center().overflow_hidden()
-    .border_t_1().border_color(C.line)
-    .child(label(11.5, 700).w(DORMANT_LABEL_W).text_color(C.dim).child("DORMANT"))
-    .child(h_flex().flex_1().min_w_0().gap(CHIP_GAP).items_center().overflow_hidden()
-      .children(fit.map((member) => chip().max_w(CHIP_MAX).truncate().child(chipText(member))))
-      .when(idle.length > fit.length, (e) => e.child(chip().whitespace_nowrap().child("+" + (idle.length - fit.length)))));
+function askedMost(reasons) {
+  const fit = reasonsThatFit(reasons);
+  return v_flex().h(ASKED_H).flex_none().pt(4).gap(2)
+    .child(label(9.5, 700).h(12).text_color(C.dim).child("ASKED MOST"))
+    .child(h_flex().h(18).flex_none().gap(ASKED_GAP).items_center().overflow_hidden()
+      .children(fit.map((reason) => h_flex().h(18).flex_none().px(ASKED_PAD).gap(ASKED_INNER_GAP).items_center().border_1().border_color(C.line)
+        .font_family(FONT.mono).font_weight(700).text_size(ASKED_SIZE)
+        .child(div().whitespace_nowrap().text_color(C.text).child(reason.label))
+        .child(div().whitespace_nowrap().text_color(C.yellow).child(String(reason.count)))))
+      .when(reasons.length > fit.length, (e) => e.child(mono(ASKED_SIZE).flex_none().text_color(C.dim).child("+" + (reasons.length - fit.length)))));
+}
+
+// Today's commits and waits, in the room the agents leave; fit says how much of each is drawn.
+function ledger(value, fit) {
+  const memberOf = (address) => value.crew.find((m) => m.address === address);
+  const waits = value.waitLedger;
+  const commits = v_flex().flex_none()
+    .child(sectionTitle("COMMITS", "TODAY · " + value.commitsToday))
+    .children(value.commits.slice(0, fit.commits).map((c) => commitLine(c, c.gate === null ? undefined : memberOf(c.address))));
+  const most = waits.agents[0]?.ms ?? 0;
+  const waited = v_flex().flex_none()
+    .child(sectionTitle("WAITS TODAY", waitsTitle(waits.count)))
+    .when(fit.summary, (e) => e.child(h_flex().h(FIGURES_H).flex_none().pt(4).gap(24).items_start()
+      .child(figure(waitLength(waits.totalMs), "SPENT WAITING"))
+      .child(figure(waitLength(waits.meanMs), "MEAN WAIT"))
+      .child(figure(waits.longest ?? "GONE", "WAITED LONGEST"))))
+    .children(waits.agents.slice(0, fit.bars).map((a) => barLine(a, a.gate === null ? undefined : memberOf(a.address), most)))
+    .when(fit.asked, (e) => e.child(askedMost(waits.reasons)));
+  return v_flex().flex_none().gap(GAP).child(commits).child(waited);
 }
 
 export default class Wall {
@@ -599,7 +655,9 @@ export default class Wall {
     if (this.sent !== null && this.drawnCall(value, now)?.sent !== this.sent) this.sent = null;
     this.hold(this.drawnCall(value, now), now, cx);
     const delivered = this.delivered(value);
-    const active = this.active(value, this.takenAbove(value, now));
+    const taken = this.takenAbove(value, now);
+    const active = this.active(value, taken);
+    const fit = fitLedger(roomUnder(this.height, taken, active.modules.length, active.rows.length), value.commits.length, value.waitLedger.agents.length);
     const samplesOf = (member) => this.traces[member.address] ?? FLAT;
     const call = this.callArea(value, now);
 
@@ -622,8 +680,8 @@ export default class Wall {
         .when(delivered.more > 0, (e) => e.child(moreLine(delivered.more)))
         .child(title)
         .children(pairs)
-        .children(active.rows.map((member) => row(member, samplesOf(member), value.profiles))))
-      .child(dormant(value))
+        .children(active.rows.map((member) => row(member, samplesOf(member), value.profiles)))
+        .when(fit.titles, (e) => e.child(ledger(value, fit))))
       .child(edge("left", value.front !== null))
       .child(scan());
   }

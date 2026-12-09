@@ -27,7 +27,7 @@
             {
               "id": "screen", "type": "row", "resizable": false,
               "children": [
-                { "id": "rail", "type": "block", "size": { "px": 176 }, "content": { "mod": "livewire", "props": { "role": "rail" } } },
+                { "id": "rail", "type": "block", "size": { "px": 432 }, "content": { "mod": "livewire", "props": { "role": "rail" } } },
                 {
                   "id": "main", "type": "block",
                   "content": { "tab": "active", "pane": {

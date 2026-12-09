@@ -5,9 +5,10 @@ import { spaces, shared, setShared, run, openOverlay, checking, watchFolder, win
 import { gateOf } from "./herd.js";
 import { stateDir } from "./load.js";
 import { loadBoard } from "./loader.js";
-import { C, FONT, edge, glow, glitch, backdrop, scan, stop } from "./look.js";
+import { tabsFold, TAB, loadOverdue } from "./scene.js";
+import { C, FONT, edge, glow, glitch, backdrop, scan, stop, zoom } from "./look.js";
 
-const BUTTONS_W = 78, RAIL_W = 176, WALL_W = 432, TAB_H = 28;
+const BUTTONS_W = 78, RAIL_W = 432, WALL_W = 432, TAB_H = 28;
 
 const STORED = ["history", "remembered", "waits"];
 const isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -48,6 +49,9 @@ export default class Head {
       throw new Error("livewire: the head's profiles prop is " + JSON.stringify(props.profiles) + ", not { <config folder>: { label, mark? } }");
     }
     this.value = null;
+    // The tab strip's measured width and the folded tab under the pointer.
+    this.tabsWidth = null;
+    this.hoveredTab = null;
     this.published = null;
     this.loading = null;
     this.again = false;
@@ -132,25 +136,34 @@ export default class Head {
 
   // A request during a read may follow a change that read already missed, so it earns one more read;
   // any number of requests during the same read share that one.
+  // A load that never finishes is dropped, and what it would bring back late is not used.
   load() {
     if (this.loading) {
-      this.again = true;
-      return this.loading;
+      if (!loadOverdue(this.loadingSince, Date.now())) {
+        this.again = true;
+        return this.loading;
+      }
+      console.error("livewire: a load has run " + Math.round((Date.now() - this.loadingSince) / 1000) + " s without finishing, so it is dropped and a fresh one starts");
+      // The dropped load counted nothing, so the fresh one is the first again.
+      this.first = true;
     }
+    const token = {};
+    this.loadToken = token;
+    this.loadingSince = Date.now();
     this.loading = (async () => {
       try {
         do {
           this.again = false;
-          await this.read();
-        } while (this.again);
+          await this.read(token);
+        } while (this.again && this.loadToken === token);
       } finally {
-        this.loading = null;
+        if (this.loadToken === token) this.loading = null;
       }
     })();
     return this.loading;
   }
 
-  async read() {
+  async read(token) {
     const first = this.first;
     this.first = false;
     let loaded;
@@ -163,9 +176,10 @@ export default class Head {
       });
     } catch (e) {
       // The load that failed counted nothing, so the next one is still the first.
-      if (first) this.first = true;
+      if (first && this.loadToken === token) this.first = true;
       throw e;
     }
+    if (this.loadToken !== token) return;
     this.kept = loaded.kept;
     this.value = loaded.value;
     const storable = this.storable();
@@ -201,12 +215,13 @@ export default class Head {
       .child(div().font_weight(600).text_size(11).child(word));
   }
 
-  tab(all, space, tab) {
+  tab(all, space, tab, folded) {
     // A tab whose agent waits carries the same yellow as its slot, so the strip says where to look.
     const waiting = (this.value?.crew ?? []).some((m) => m.tab === tab.id && m.status === "blocked" && !m.offline);
     const tone = tab.active ? C.cyan : C.coral;
     const plate = waiting ? C.yellow : tone;
-    return h_flex().id("tab-" + tab.id).relative().flex_none().h(TAB_H).pl(4).pr(10).gap(8).items_center()
+    const named = !folded || tab.active || this.hoveredTab === tab.id;
+    return h_flex().id("tab-" + tab.id).relative().flex_none().h(TAB_H).pl(4).pr(10).gap(TAB.gap).items_center()
       .border_1().border_color(tab.active ? C.cyan : C.line).bg(tab.active ? C.modulePanel : C.panel)
       .when(!tab.active, (e) => e.hover((h) => h.border_color(C.coral)))
       .font_family(FONT.label).font_weight(600).text_size(14).text_color(tone)
@@ -215,13 +230,20 @@ export default class Head {
         if (e.click_count === 2) run("tab.rename", { id: tab.id });
       })
       .on_click(() => run("tab.select", { id: tab.id }))
+      // A folded tab shows its name while the pointer is on it, so a gate alone never hides which tab it is.
+      .on_hover((hovered, cx) => {
+        if (!folded) return;
+        if (hovered) this.hoveredTab = tab.id;
+        else if (this.hoveredTab === tab.id) this.hoveredTab = null;
+        cx.notify();
+      })
       .on_mouse_down("right", (_e, cx) => {
         cx.stop_propagation();
         openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: tab.id, space: space.id } } });
       })
-      .child(div().flex_none().px(5).h(18).line_height("18px").bg(plate).text_color(C.bg)
+      .child(div().flex_none().px(TAB.gatePad / 2).h(18).line_height("18px").bg(plate).text_color(C.bg)
         .font_family(FONT.mono).font_weight(700).text_size(11).child(gateOf(all, space.id, tab.id)))
-      .child(div().max_w(170).truncate().child(tab.name.toUpperCase()))
+      .when(named, (e) => e.child(div().max_w(TAB.nameMax).truncate().child(tab.name.toUpperCase())))
       // The shown tab opens onto the terminal below it, as a tab does.
       .when(tab.active, (e) => e.child(div().absolute().left(0).right(0).bottom(-1).h(2).bg(C.cyan)));
   }
@@ -231,6 +253,10 @@ export default class Head {
     const all = spaces();
     const space = all.find((s) => s.active);
     const tabs = space?.tabs ?? [];
+
+    const folded = tabsFold(tabs.map((tab) => ({ gate: gateOf(all, space.id, tab.id), name: tab.name.toUpperCase(), active: tab.active })), this.tabsWidth);
+    // A tab can close under the pointer, which then never leaves it.
+    if (!tabs.some((tab) => tab.id === this.hoveredTab)) this.hoveredTab = null;
 
     const add = h_flex().id("tab-new").size(TAB_H).flex_none().items_center().justify_center()
       .border_1().border_color(C.line)
@@ -252,8 +278,14 @@ export default class Head {
     }
     strip
       // The tabs take the spare width and are the part that clips, so the figures and the time stay whole.
-      .child(h_flex().flex_1().min_w_0().gap(6).items_center().overflow_hidden()
-        .children(tabs.map((tab) => this.tab(all, space, tab)))
+      .child(h_flex().id("tabs").flex_1().min_w_0().gap(TAB.after).items_center().overflow_hidden()
+        .on_size_change((size, cx) => {
+          const width = size.width / zoom();
+          if (width === this.tabsWidth) return;
+          this.tabsWidth = width;
+          cx.notify();
+        })
+        .children(tabs.map((tab) => this.tab(all, space, tab, folded)))
         .child(add))
       .child(div().flex_none().font_family(FONT.label).font_weight(700).text_size(20).text_color(C.coral).child(timeOfDay(Date.now())));
 
